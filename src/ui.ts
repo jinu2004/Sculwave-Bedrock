@@ -23,14 +23,24 @@ export const ICON = {
     transfer: "textures/ui/dressing_room_customization",
 };
 
+// Role-based palette. Only four colours are used anywhere in the addon:
+//   primary   (teal)  main actions, titles, active state, key values
+//   secondary (grey)  labels, hints, back / cancel
+//   danger    (red)   destructive actions, muted / off state, errors
+//   text      (white) plain body text
 export const COLOR = {
-    title: "§b",
+    primary: "§s",
+    secondary: "§7",
+    danger: "§c",
+    text: "§f",
+    // legacy names, mapped onto the roles above
+    title: "§s",
     label: "§7",
     value: "§f",
-    good: "§a",
+    good: "§s",
     bad: "§c",
-    warn: "§e",
-    muted: "§8",
+    warn: "§7",
+    muted: "§7",
 };
 
 /** "SculWave » Parties" */
@@ -52,11 +62,11 @@ export function body(lines: string[], hint?: string): string {
 type Tone = "primary" | "danger" | "neutral" | "good" | "warn";
 
 const TONE: Record<Tone, string> = {
-    primary: "§b",
+    primary: "§s",
     danger: "§c",
     neutral: "§7",
-    good: "§a",
-    warn: "§e",
+    good: "§s",
+    warn: "§s",
 };
 
 /** A button with a consistent colour and optional icon. */

@@ -177,7 +177,7 @@ function createParty(player: Player) {
         members: new Set([player.name])
     });
     settings.groupId = partyId;
-    player.sendMessage(`§a[Sculwave] Party created.`);
+    player.sendMessage(`§s[Sculwave] Party created.`);
 }
 
 
@@ -235,7 +235,7 @@ async function showInviteMenu(player: Player) {
     }
 
     if (party.members.has(target.name)) {
-        player.sendMessage(`§e[Sculwave] ${target.name} is already in your party.`);
+        player.sendMessage(`§7[Sculwave] ${target.name} is already in your party.`);
         return;
     }
 
@@ -247,7 +247,7 @@ async function showInviteMenu(player: Player) {
     );
 
     if (alreadyInvited) {
-        player.sendMessage(`§e[Sculwave] ${target.name} already has an invite.`);
+        player.sendMessage(`§7[Sculwave] ${target.name} already has an invite.`);
         return;
     }
 
@@ -255,9 +255,9 @@ async function showInviteMenu(player: Player) {
 
     pendingInvites.set(target.name, invites);
 
-    target.sendMessage(`§a[Sculwave] ${player.name} invited you to a party.`);
+    target.sendMessage(`§s[Sculwave] ${player.name} invited you to a party.`);
 
-    player.sendMessage(`§a[Sculwave] Invite sent to ${target.name}.`);
+    player.sendMessage(`§s[Sculwave] Invite sent to ${target.name}.`);
 }
 
 
@@ -273,7 +273,7 @@ async function showInvitesMenu(player: Player) {
 
     const form = new ActionFormData()
         .title(formTitle("Invites"))
-        .body(body([line("Pending", `§e${invites.length}`)], "Pick an invite to accept or reject it."));
+        .body(body([line("Pending", `§s${invites.length}`)], "Pick an invite to accept or reject it."));
 
     for (const invite of invites) {
         button(form, `${invite.owner}'s Party`, "primary", ICON.head);
@@ -302,7 +302,7 @@ async function showInviteActions(
 
     const form = new ActionFormData()
         .title(formTitle(`${invite.owner}'s Party`))
-        .body(body([line("From", `§e${invite.owner}`)], "Accepting puts you on this party's voice channel."));
+        .body(body([line("From", `§s${invite.owner}`)], "Accepting puts you on this party's voice channel."));
     button(form, "Accept Invite", "good", ICON.accept);
     button(form, "Reject Invite", "danger", ICON.reject);
     backButton(form);
@@ -367,7 +367,7 @@ function joinPartyFromInvite(
         invites
     );
 
-    player.sendMessage(`§aJoined ${invite.owner}'s Party`);
+    player.sendMessage(`§sJoined ${invite.owner}'s Party`);
 }
 
 
@@ -395,7 +395,7 @@ async function showManageMembersMenu(player: Player) {
 
     const form = new ActionFormData()
         .title(formTitle("Manage Members"))
-        .body(body([line("Members", `§e${members.length}`)], "Pick a member to kick or hand the party to."));
+        .body(body([line("Members", `§s${members.length}`)], "Pick a member to kick or hand the party to."));
 
     for (const member of members) {
         button(form, member, "primary", ICON.head);
@@ -455,7 +455,7 @@ async function showMemberActions(
 
         case 1:
             party.owner = memberName;
-            owner.sendMessage(`§aOwnership transferred to ${memberName}.`);
+            owner.sendMessage(`§sOwnership transferred to ${memberName}.`);
             system.run(() => showpartiesMenu(owner));
             break;
     }
@@ -552,8 +552,8 @@ async function initializeBackend(): Promise<void> {
 
                 if (!roomCode) return;
 
-                world.sendMessage(`§a[Sculwave] Proximity Voice activated!`);
-                world.sendMessage(`§7Enter Code: §e§l${roomCode}`);
+                world.sendMessage(`§s[Sculwave] Proximity Voice activated!`);
+                world.sendMessage(`§7Enter Code: §s§l${roomCode}`);
                 console.info(`[Sculwave] Room Code: ${roomCode}`);
             },
             handleVoiceState, resetVoiceStates
@@ -666,7 +666,7 @@ async function showpartiesMenu(player: Player) {
 
         if (party) {
             currentPartyDisplay =
-                `§b${party.owner}'s Party`;
+                `§s${party.owner}'s Party`;
         }
     }
 
@@ -726,7 +726,7 @@ async function showpartiesMenu(player: Player) {
                 .title(formTitle("Party Members"))
                 .body(
                     body([
-                        line("Owner", `§e${party.owner}`),
+                        line("Owner", `§s${party.owner}`),
                         line("Members", `§f${party.members.size}`),
                     ])
                 );
@@ -736,7 +736,7 @@ async function showpartiesMenu(player: Player) {
                 const isOwner = member === party.owner;
 
                 if (isOwner) {
-                    button(memberForm, `${member}  §8(owner)`, "warn", ICON.owner);
+                    button(memberForm, `${member}  §7(owner)`, "warn", ICON.owner);
                 } else {
                     button(memberForm, member, "primary", ICON.head);
                 }
@@ -800,16 +800,16 @@ async function showVoiceMenu(player: Player) {
     if (settings.groupId) {
         const currentGroup = parties.get(settings.groupId);
         if (currentGroup) {
-            groupLabel = `§b${currentGroup.owner}`;
+            groupLabel = `§s${currentGroup.owner}`;
         }
     }
     const form = new ActionFormData()
         .title(formTitle("Voice Menu"))
         .body(
             body([
-                line("Mic", settings.isMuted ? "§cMuted" : "§aActive"),
+                line("Mic", settings.isMuted ? "§cMuted" : "§sActive"),
                 line("Party", groupLabel),
-                line("Room code", `§e${serverRoomCode || "Connecting..."}`),
+                line("Room code", `§s${serverRoomCode || "Connecting..."}`),
             ])
         );
     if (settings.isMuted) {
@@ -826,7 +826,7 @@ async function showVoiceMenu(player: Player) {
     switch (result.selection) {
         case 0:
             settings.isMuted = !settings.isMuted;
-            player.sendMessage(settings.isMuted ? "§c[Sculwave] Microphone muted." : "§a[Sculwave] Microphone active.");
+            player.sendMessage(settings.isMuted ? "§c[Sculwave] Microphone muted." : "§s[Sculwave] Microphone active.");
             system.run(() => {
                 showVoiceMenu(player);
             });
@@ -883,7 +883,7 @@ system.afterEvents.scriptEventReceive.subscribe((event) => {
             setVoiceBan(target, false);
 
             world.sendMessage(
-                `§a[Sculwave] ${target} has been unbanned from voice chat.`
+                `§s[Sculwave] ${target} has been unbanned from voice chat.`
             );
             break;
 
@@ -891,7 +891,7 @@ system.afterEvents.scriptEventReceive.subscribe((event) => {
             if (!target) return;
 
             sender.sendMessage(
-                `§e[Sculwave] ${target}: ${isVoiceBanned(target) ? "BANNED" : "ALLOWED"
+                `§7[Sculwave] ${target}: ${isVoiceBanned(target) ? "BANNED" : "ALLOWED"
                 }`
             );
             break;
@@ -913,7 +913,7 @@ system.afterEvents.scriptEventReceive.subscribe((event) => {
             backendId = "";
             lastHeartbeatAt = 0;
 
-            sender.sendMessage("§a[Sculwave] Activation key saved. Activating server...");
+            sender.sendMessage("§s[Sculwave] Activation key saved. Activating server...");
             void initializeBackend();
             break;
         }
@@ -926,14 +926,14 @@ system.afterEvents.scriptEventReceive.subscribe((event) => {
             }
 
             world.setDynamicProperty(SERVER_NAME_PROPERTY, name);
-            sender.sendMessage(`§a[Sculwave] Server name saved as ${name}. Re-activate to apply it.`);
+            sender.sendMessage(`§s[Sculwave] Server name saved as ${name}. Re-activate to apply it.`);
             break;
         }
 
         case "sculwave:serverurl": {
             const raw = event.message.trim();
             if (TRANSPORT_KIND === "realm") {
-                sender.sendMessage("§e[Sculwave] The server address is not configurable on Realms.");
+                sender.sendMessage("§7[Sculwave] The server address is not configurable on Realms.");
                 break;
             }
             if (!raw) {
@@ -946,14 +946,14 @@ system.afterEvents.scriptEventReceive.subscribe((event) => {
                 break;
             }
             world.setDynamicProperty(SERVER_URL_PROPERTY, url);
-            sender.sendMessage(`§a[Sculwave] Server URL set to ${url}. Reconnecting...`);
+            sender.sendMessage(`§s[Sculwave] Server URL set to ${url}. Reconnecting...`);
             restartBackend(true);
             break;
         }
 
         case "sculwave:voice": {
             if (TRANSPORT_KIND === "realm") {
-                sender.sendMessage("§e[Sculwave] Voice on/off is not used on Realms.");
+                sender.sendMessage("§7[Sculwave] Voice on/off is not used on Realms.");
                 break;
             }
             const arg = event.message.trim().toLowerCase();
@@ -964,14 +964,14 @@ system.afterEvents.scriptEventReceive.subscribe((event) => {
             world.setDynamicProperty(VOICE_ENABLED_PROPERTY, arg === "on");
             lastHeartbeatAt = 0; // report the change at the next tick
             sender.sendMessage(arg === "on"
-                ? "§a[Sculwave] Voice enabled on this server."
-                : "§e[Sculwave] Voice disabled on this server. Players stay in the network but get no voice here.");
+                ? "§s[Sculwave] Voice enabled on this server."
+                : "§7[Sculwave] Voice disabled on this server. Players stay in the network but get no voice here.");
             break;
         }
 
         case "sculwave:entrypoint": {
             if (TRANSPORT_KIND === "realm") {
-                sender.sendMessage("§e[Sculwave] Entry point settings are not used on Realms.");
+                sender.sendMessage("§7[Sculwave] Entry point settings are not used on Realms.");
                 break;
             }
             const [mode, prio] = event.message.trim().toLowerCase().split(/\s+/);
@@ -990,10 +990,10 @@ system.afterEvents.scriptEventReceive.subscribe((event) => {
                 }
                 world.setDynamicProperty(ENTRY_POINT_PROPERTY, true);
                 world.setDynamicProperty(ENTRY_PRIORITY_PROPERTY, priority);
-                sender.sendMessage(`§a[Sculwave] Entry point on, priority ${priority}. Re-registering...`);
+                sender.sendMessage(`§s[Sculwave] Entry point on, priority ${priority}. Re-registering...`);
             } else {
                 world.setDynamicProperty(ENTRY_POINT_PROPERTY, false);
-                sender.sendMessage("§a[Sculwave] Entry point off. Re-registering...");
+                sender.sendMessage("§s[Sculwave] Entry point off. Re-registering...");
             }
             restartBackend(false);
             break;
@@ -1001,7 +1001,7 @@ system.afterEvents.scriptEventReceive.subscribe((event) => {
 
         case "sculwave:status": {
             sender.sendMessage(
-                `§6=== Sculwave ===\n` +
+                `§s=== Sculwave ===\n` +
                 `§7Instance: §f${instanceId || "Not Activated"}\n` +
                 `§7Backend: §f${backendId || "Not Activated"}\n` +
                 `§7Room: §f${serverRoomCode || "Not Registered"}\n` +
@@ -1084,9 +1084,9 @@ world.afterEvents.playerSpawn.subscribe((event) => {
     }
 
     if (event.initialSpawn && serverRoomCode !== "") {
-        player.sendMessage(`§a[Sculwave] Proximity Voice is active!`);
+        player.sendMessage(`§s[Sculwave] Proximity Voice is active!`);
         player.sendMessage(`§7Open Web App: §fhttps://sculwave.com`);
-        player.sendMessage(`§7Your Code is: §e§l${serverRoomCode}`);
+        player.sendMessage(`§7Your Code is: §s§l${serverRoomCode}`);
     }
 });
 
