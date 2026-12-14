@@ -233,6 +233,7 @@ export class BackendConnection {
             socket.emit("backend-register", {
                 backendId: this.backendId,
                 instanceId: this.instanceId,
+                activationKey: this.activationKey,
             });
         });
 
