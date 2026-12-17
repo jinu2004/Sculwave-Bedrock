@@ -9,6 +9,8 @@ export interface BackendPlayerPayload {
     z: number;
     dimension: string;
     groupId: string | null;
+    /** True while the player's party is in a private call. */
+    groupPrivate?: boolean;
     isMuted: boolean;
     platform?: string;
     device?: string;
@@ -22,6 +24,13 @@ export interface VoiceStatePayload {
     speaking: boolean;
     timestamp: number;
     bridged: boolean;
+}
+
+export interface VerifyRequestPayload {
+    id: string;
+    gamertag: string;
+    label: string;
+    ttl: number;
 }
 
 interface ActivateResponse {
@@ -67,7 +76,14 @@ export class BackendConnection {
         private readonly onRoom: (roomCode: string) => void,
         private readonly onVoiceState?: (state: VoiceStatePayload) => void,
         private readonly onVoiceReset?: () => void,
+        private readonly onVerifyRequest?: (req: VerifyRequestPayload) => void,
     ) { }
+
+    /** Sends the player's !allow / !deny answer to the server. */
+    sendVerifyResponse(id: string, gamertag: string, approved: boolean): boolean {
+        if (!this.authenticated || !this.socket?.isConnected) return false;
+        return this.socket.emit("voice-verify-response", { id, gamertag, approved });
+    }
 
     get room(): string {
         return this.roomCode;
@@ -271,6 +287,18 @@ export class BackendConnection {
             });
         });
 
+        // The server asks us to confirm, in Minecraft chat, that a device really belongs to this player.
+        socket.on("voice-verify-request", (data) => {
+            const r = data as Partial<VerifyRequestPayload> | undefined;
+            if (!r || typeof r.id !== "string" || typeof r.gamertag !== "string") return;
+            this.onVerifyRequest?.({
+                id: r.id,
+                gamertag: r.gamertag,
+                label: typeof r.label === "string" ? r.label : "a device",
+                ttl: typeof r.ttl === "number" ? r.ttl : 60,
+            });
+        });
+
         socket.on("backend-register-failed", (reason) => {
             console.warn(`[sculwave] Backend registration failed: ${String(reason)}`);
             this.authenticated = false;
@@ -281,6 +309,8 @@ export class BackendConnection {
         socket.on("backend-auth-success", () => {
             this.authenticated = true;
             console.info("[sculwave] Backend Socket.IO authenticated.");
+            // Tell the server this addon can show the in-game confirmation prompt.
+            socket.emit("voice-verify-ready", {});
         });
 
         socket.on("backend-auth-failed", (reason) => {

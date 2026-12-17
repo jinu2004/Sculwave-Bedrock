@@ -1,8 +1,8 @@
 import { world, system, Player, ItemStack, ItemLockMode } from '@minecraft/server';
-import { BackendConnection, BackendPlayerPayload, VoiceStatePayload } from './backend/BackendConnection';
+import { BackendConnection, BackendPlayerPayload, VoiceStatePayload, VerifyRequestPayload } from './backend/BackendConnection';
 import { versionInfo } from './version';
 import { BackendConfig } from './generated/config';
-import { ActionFormData, ModalFormData } from "@minecraft/server-ui";
+import { ActionFormData, ModalFormData, FormCancelationReason } from "@minecraft/server-ui";
 import { ICON, COLOR, formTitle, line, body, button, backButton } from "./ui";
 import {
     TRANSPORT_KIND, describeTransport, handleTransportScriptEvent, isTransportPlayer,
@@ -58,6 +58,8 @@ interface PlayerSettings {
 interface PartyData {
     owner: string;
     members: Set<string>;
+    /** Private call: only party members hear each other and nobody else hears them. */
+    private: boolean;
 }
 
 interface PartyInvite {
@@ -73,6 +75,116 @@ const playerSettings = new Map<string, PlayerSettings>()
 
 
 const voiceStates = new Map<string, VoiceStatePayload>();
+
+// --- Identity confirmation -------------------------------------------------------------------
+// When someone joins voice from a new device, the server asks the real player to confirm it.
+// A form opens on that player's screen (Allow / Deny). Only the real player sees it, so this proves
+// it is them. Typing !allow or !deny in chat still works as a fallback.
+type PendingVerify = { id: string; expires: number };
+const pendingVerify = new Map<string, PendingVerify>();
+
+function handleVerifyRequest(req: VerifyRequestPayload): void {
+    const player = world.getAllPlayers().find((p) => p.name.toLowerCase() === req.gamertag.toLowerCase());
+    if (!player) return;
+
+    const expires = Date.now() + req.ttl * 1000;
+    pendingVerify.set(player.name.toLowerCase(), { id: req.id, expires });
+    const label = req.label.replace(/[^A-Za-z0-9 ]/g, "").slice(0, 32) || "a device";
+    system.run(() => void showVerifyForm(player, req.id, label, expires));
+}
+
+const sleepTicks = (ticks: number) => new Promise<void>((resolve) => system.runTimeout(resolve, ticks));
+
+async function showVerifyForm(player: Player, id: string, label: string, expires: number): Promise<void> {
+    const key = player.name.toLowerCase();
+
+    const form = new ActionFormData()
+        .title(formTitle("Confirm Voice Chat"))
+        .body(body(
+            [
+                `§fSomeone is trying to join voice chat as you.`,
+                line("From", `§e${label}`),
+            ],
+            "Only allow it if it is you. If it is not you, press Deny."
+        ));
+    button(form, "Allow", "good", ICON.accept);
+    button(form, "Deny", "danger", ICON.reject);
+
+    while (Date.now() < expires) {
+        const current = pendingVerify.get(key);
+        if (!current || current.id !== id) return; // already answered (for example in chat) or replaced
+
+        let result;
+        try {
+            result = await form.show(player);
+        } catch {
+            return; // the player left
+        }
+
+        if (result.canceled) {
+            // Chat, another menu or a loading screen is open: try again in a second.
+            if (result.cancelationReason === FormCancelationReason.UserBusy) {
+                await sleepTicks(20);
+                continue;
+            }
+            // The player closed the form without choosing.
+            player.sendMessage("§e[SculWave]§r Not answered. Type §a!allow§r or §c!deny§r in chat, or ignore it to cancel.");
+            return;
+        }
+
+        const pending = pendingVerify.get(key);
+        if (!pending || pending.id !== id) return;
+        pendingVerify.delete(key);
+        finishVerify(player, pending, result.selection === 0);
+        return;
+    }
+}
+
+/** Sends the answer to the server and tells the player what happened. */
+function finishVerify(player: Player, pending: PendingVerify, approved: boolean): void {
+    const expired = Date.now() > pending.expires;
+    system.run(() => {
+        if (expired) {
+            player.sendMessage("§e[SculWave]§r That request expired. Join again from the app.");
+            return;
+        }
+        const sent = backendConnection?.sendVerifyResponse(pending.id, player.name, approved) === true;
+        player.sendMessage(
+            !sent
+                ? "§c[SculWave]§r Could not reach the voice server. Try again."
+                : approved
+                    ? "§a[SculWave]§r Device allowed. You can join voice chat now."
+                    : "§e[SculWave]§r Device denied."
+        );
+    });
+}
+
+/** Fallback: "!allow" / "!deny" in chat. Returns true when the message was an answer. */
+function handleVerifyChat(sender: Player, message: string): boolean {
+    const text = message.trim().toLowerCase();
+    if (text !== "!allow" && text !== "!deny") return false;
+
+    const key = sender.name.toLowerCase();
+    const pending = pendingVerify.get(key);
+    if (!pending) return false; // nothing to answer, treat it as normal chat
+    pendingVerify.delete(key);
+
+    finishVerify(sender, pending, text === "!allow");
+    return true;
+}
+
+type ChatEvent = { sender: Player; message: string; cancel?: boolean };
+type ChatSignal = { subscribe(cb: (e: ChatEvent) => void): unknown };
+const beforeChat = (world.beforeEvents as unknown as { chatSend?: ChatSignal }).chatSend;
+const afterChat = (world.afterEvents as unknown as { chatSend?: ChatSignal }).chatSend;
+if (beforeChat) {
+    // Hide the answer from other players' chat when this version allows it.
+    beforeChat.subscribe((e) => {
+        if (handleVerifyChat(e.sender, e.message)) e.cancel = true;
+    });
+} else {
+    afterChat?.subscribe((e) => void handleVerifyChat(e.sender, e.message));
+}
 
 
 function ensureMic(player: Player): void {
@@ -112,11 +224,16 @@ function ensureMic(player: Player): void {
 
 
 
+function isPrivateCall(settings: PlayerSettings): boolean {
+    return !!settings.groupId && parties.get(settings.groupId)?.private === true;
+}
+
 function getMicIcon(player: Player): string {
     const state = voiceStates.get(player.name.toLowerCase());
 
     if (getPlayerSettings(player).isMuted || (state?.connected && state.muted)) return MIC_MUTED_ICON;
-    if (state?.connected && state.speaking) return MIC_SPEAKING_ICON;
+    // In a private call the "speaking" icon is not shown, so people outside cannot see when the party talks.
+    if (state?.connected && state.speaking && !isPrivateCall(getPlayerSettings(player))) return MIC_SPEAKING_ICON;
     if (state?.connected) return MIC_IDLE_ICON;
     return ""; // not connected to the web app
 }
@@ -174,10 +291,11 @@ function createParty(player: Player) {
 
     parties.set(partyId, {
         owner: player.name,
-        members: new Set([player.name])
+        members: new Set([player.name]),
+        private: false
     });
     settings.groupId = partyId;
-    player.sendMessage(`§s[Sculwave] Party created.`);
+    player.sendMessage(`§a[Sculwave] Party created.`);
 }
 
 
@@ -235,7 +353,7 @@ async function showInviteMenu(player: Player) {
     }
 
     if (party.members.has(target.name)) {
-        player.sendMessage(`§7[Sculwave] ${target.name} is already in your party.`);
+        player.sendMessage(`§e[Sculwave] ${target.name} is already in your party.`);
         return;
     }
 
@@ -247,7 +365,7 @@ async function showInviteMenu(player: Player) {
     );
 
     if (alreadyInvited) {
-        player.sendMessage(`§7[Sculwave] ${target.name} already has an invite.`);
+        player.sendMessage(`§e[Sculwave] ${target.name} already has an invite.`);
         return;
     }
 
@@ -255,9 +373,9 @@ async function showInviteMenu(player: Player) {
 
     pendingInvites.set(target.name, invites);
 
-    target.sendMessage(`§s[Sculwave] ${player.name} invited you to a party.`);
+    target.sendMessage(`§a[Sculwave] ${player.name} invited you to a party.`);
 
-    player.sendMessage(`§s[Sculwave] Invite sent to ${target.name}.`);
+    player.sendMessage(`§a[Sculwave] Invite sent to ${target.name}.`);
 }
 
 
@@ -273,7 +391,7 @@ async function showInvitesMenu(player: Player) {
 
     const form = new ActionFormData()
         .title(formTitle("Invites"))
-        .body(body([line("Pending", `§s${invites.length}`)], "Pick an invite to accept or reject it."));
+        .body(body([line("Pending", `§e${invites.length}`)], "Pick an invite to accept or reject it."));
 
     for (const invite of invites) {
         button(form, `${invite.owner}'s Party`, "primary", ICON.head);
@@ -302,7 +420,7 @@ async function showInviteActions(
 
     const form = new ActionFormData()
         .title(formTitle(`${invite.owner}'s Party`))
-        .body(body([line("From", `§s${invite.owner}`)], "Accepting puts you on this party's voice channel."));
+        .body(body([line("From", `§e${invite.owner}`)], "Accepting puts you on this party's voice channel."));
     button(form, "Accept Invite", "good", ICON.accept);
     button(form, "Reject Invite", "danger", ICON.reject);
     backButton(form);
@@ -367,7 +485,7 @@ function joinPartyFromInvite(
         invites
     );
 
-    player.sendMessage(`§sJoined ${invite.owner}'s Party`);
+    player.sendMessage(`§aJoined ${invite.owner}'s Party`);
 }
 
 
@@ -395,7 +513,7 @@ async function showManageMembersMenu(player: Player) {
 
     const form = new ActionFormData()
         .title(formTitle("Manage Members"))
-        .body(body([line("Members", `§s${members.length}`)], "Pick a member to kick or hand the party to."));
+        .body(body([line("Members", `§e${members.length}`)], "Pick a member to kick or hand the party to."));
 
     for (const member of members) {
         button(form, member, "primary", ICON.head);
@@ -455,7 +573,7 @@ async function showMemberActions(
 
         case 1:
             party.owner = memberName;
-            owner.sendMessage(`§sOwnership transferred to ${memberName}.`);
+            owner.sendMessage(`§aOwnership transferred to ${memberName}.`);
             system.run(() => showpartiesMenu(owner));
             break;
     }
@@ -552,11 +670,12 @@ async function initializeBackend(): Promise<void> {
 
                 if (!roomCode) return;
 
-                world.sendMessage(`§s[Sculwave] Proximity Voice activated!`);
-                world.sendMessage(`§7Enter Code: §s§l${roomCode}`);
+                world.sendMessage(`§a[Sculwave] Proximity Voice activated!`);
+                world.sendMessage(`§7Enter Code: §e§l${roomCode}`);
                 console.info(`[Sculwave] Room Code: ${roomCode}`);
             },
-            handleVoiceState, resetVoiceStates
+            handleVoiceState, resetVoiceStates,
+            handleVerifyRequest
         );
 
         const entry = getEntryPointSettings();
@@ -601,6 +720,7 @@ function getPlayerData(): BackendPlayerPayload[] {
             z: Math.round(pos.z),
             dimension: normalizeDimension(player.dimension.id),
             groupId: settings.groupId,
+            groupPrivate: isPrivateCall(settings),
             isMuted: settings.isMuted,
             platform: BEDROCK_PLATFORM,
             device: "unknown",
@@ -660,13 +780,15 @@ async function showpartiesMenu(player: Player) {
     const inviteCount = pendingInvites.get(player.name)?.length ?? 0;
 
     let currentPartyDisplay = "§7Public Proximity";
+    let privateCall = false;
 
     if (settings.groupId) {
         const party = parties.get(settings.groupId);
 
         if (party) {
             currentPartyDisplay =
-                `§s${party.owner}'s Party`;
+                `§b${party.owner}'s Party`;
+            privateCall = party.private;
         }
     }
 
@@ -674,14 +796,19 @@ async function showpartiesMenu(player: Player) {
         .title(formTitle("Parties"))
         .body(
             body(
-                [line("Channel", currentPartyDisplay)],
-                "Party members can hear each other across the entire world."
+                settings.groupId
+                    ? [line("Channel", currentPartyDisplay), line("Private call", privateCall ? "§aOn" : "§7Off")]
+                    : [line("Channel", currentPartyDisplay)],
+                privateCall
+                    ? "Private call: only party members can hear you, and nobody outside can hear the party."
+                    : "Party members can hear each other across the entire world."
             )
         );
     button(form, "Invite Player", "warn", ICON.invite);
     button(form, `Invites (${inviteCount})`, "primary", ICON.invites);
     button(form, "View Members", "primary", ICON.party);
     button(form, "Leave Party", "danger", ICON.leave);
+    button(form, `Private Call: ${privateCall ? "On" : "Off"}`, privateCall ? "good" : "warn", ICON.accept);
     backButton(form);
 
     const result = await form.show(player);
@@ -726,7 +853,7 @@ async function showpartiesMenu(player: Player) {
                 .title(formTitle("Party Members"))
                 .body(
                     body([
-                        line("Owner", `§s${party.owner}`),
+                        line("Owner", `§e${party.owner}`),
                         line("Members", `§f${party.members.size}`),
                     ])
                 );
@@ -736,7 +863,7 @@ async function showpartiesMenu(player: Player) {
                 const isOwner = member === party.owner;
 
                 if (isOwner) {
-                    button(memberForm, `${member}  §7(owner)`, "warn", ICON.owner);
+                    button(memberForm, `${member}  §8(owner)`, "warn", ICON.owner);
                 } else {
                     button(memberForm, member, "primary", ICON.head);
                 }
@@ -785,8 +912,43 @@ async function showpartiesMenu(player: Player) {
         }
 
         case 4:
+            togglePrivateCall(player);
+            system.run(() => showpartiesMenu(player));
+            break;
+
+        case 5:
             system.run(() => showVoiceMenu(player));
             break;
+    }
+}
+
+function togglePrivateCall(player: Player): void {
+    const settings = getPlayerSettings(player);
+
+    if (!settings.groupId) {
+        player.sendMessage("§c[Sculwave] Create or join a party first.");
+        return;
+    }
+
+    const party = parties.get(settings.groupId);
+    if (!party) return;
+
+    if (party.owner !== player.name) {
+        player.sendMessage("§c[Sculwave] Only the party owner can change the private call.");
+        return;
+    }
+
+    party.private = !party.private;
+
+    const notice = party.private
+        ? "§a[Sculwave] Private call is on. Only party members can hear you, and nobody else can hear the party."
+        : "§e[Sculwave] Private call is off. Nearby players can hear you again.";
+
+    for (const member of world.getAllPlayers()) {
+        if (!party.members.has(member.name)) continue;
+
+        member.sendMessage(notice);
+        updateNameTag(member);
     }
 }
 
@@ -800,16 +962,16 @@ async function showVoiceMenu(player: Player) {
     if (settings.groupId) {
         const currentGroup = parties.get(settings.groupId);
         if (currentGroup) {
-            groupLabel = `§s${currentGroup.owner}`;
+            groupLabel = `§b${currentGroup.owner}`;
         }
     }
     const form = new ActionFormData()
         .title(formTitle("Voice Menu"))
         .body(
             body([
-                line("Mic", settings.isMuted ? "§cMuted" : "§sActive"),
+                line("Mic", settings.isMuted ? "§cMuted" : "§aActive"),
                 line("Party", groupLabel),
-                line("Room code", `§s${serverRoomCode || "Connecting..."}`),
+                line("Room code", `§e${serverRoomCode || "Connecting..."}`),
             ])
         );
     if (settings.isMuted) {
@@ -826,7 +988,7 @@ async function showVoiceMenu(player: Player) {
     switch (result.selection) {
         case 0:
             settings.isMuted = !settings.isMuted;
-            player.sendMessage(settings.isMuted ? "§c[Sculwave] Microphone muted." : "§s[Sculwave] Microphone active.");
+            player.sendMessage(settings.isMuted ? "§c[Sculwave] Microphone muted." : "§a[Sculwave] Microphone active.");
             system.run(() => {
                 showVoiceMenu(player);
             });
@@ -883,7 +1045,7 @@ system.afterEvents.scriptEventReceive.subscribe((event) => {
             setVoiceBan(target, false);
 
             world.sendMessage(
-                `§s[Sculwave] ${target} has been unbanned from voice chat.`
+                `§a[Sculwave] ${target} has been unbanned from voice chat.`
             );
             break;
 
@@ -891,7 +1053,7 @@ system.afterEvents.scriptEventReceive.subscribe((event) => {
             if (!target) return;
 
             sender.sendMessage(
-                `§7[Sculwave] ${target}: ${isVoiceBanned(target) ? "BANNED" : "ALLOWED"
+                `§e[Sculwave] ${target}: ${isVoiceBanned(target) ? "BANNED" : "ALLOWED"
                 }`
             );
             break;
@@ -913,7 +1075,7 @@ system.afterEvents.scriptEventReceive.subscribe((event) => {
             backendId = "";
             lastHeartbeatAt = 0;
 
-            sender.sendMessage("§s[Sculwave] Activation key saved. Activating server...");
+            sender.sendMessage("§a[Sculwave] Activation key saved. Activating server...");
             void initializeBackend();
             break;
         }
@@ -926,14 +1088,14 @@ system.afterEvents.scriptEventReceive.subscribe((event) => {
             }
 
             world.setDynamicProperty(SERVER_NAME_PROPERTY, name);
-            sender.sendMessage(`§s[Sculwave] Server name saved as ${name}. Re-activate to apply it.`);
+            sender.sendMessage(`§a[Sculwave] Server name saved as ${name}. Re-activate to apply it.`);
             break;
         }
 
         case "sculwave:serverurl": {
             const raw = event.message.trim();
             if (TRANSPORT_KIND === "realm") {
-                sender.sendMessage("§7[Sculwave] The server address is not configurable on Realms.");
+                sender.sendMessage("§e[Sculwave] The server address is not configurable on Realms.");
                 break;
             }
             if (!raw) {
@@ -946,14 +1108,14 @@ system.afterEvents.scriptEventReceive.subscribe((event) => {
                 break;
             }
             world.setDynamicProperty(SERVER_URL_PROPERTY, url);
-            sender.sendMessage(`§s[Sculwave] Server URL set to ${url}. Reconnecting...`);
+            sender.sendMessage(`§a[Sculwave] Server URL set to ${url}. Reconnecting...`);
             restartBackend(true);
             break;
         }
 
         case "sculwave:voice": {
             if (TRANSPORT_KIND === "realm") {
-                sender.sendMessage("§7[Sculwave] Voice on/off is not used on Realms.");
+                sender.sendMessage("§e[Sculwave] Voice on/off is not used on Realms.");
                 break;
             }
             const arg = event.message.trim().toLowerCase();
@@ -964,14 +1126,14 @@ system.afterEvents.scriptEventReceive.subscribe((event) => {
             world.setDynamicProperty(VOICE_ENABLED_PROPERTY, arg === "on");
             lastHeartbeatAt = 0; // report the change at the next tick
             sender.sendMessage(arg === "on"
-                ? "§s[Sculwave] Voice enabled on this server."
-                : "§7[Sculwave] Voice disabled on this server. Players stay in the network but get no voice here.");
+                ? "§a[Sculwave] Voice enabled on this server."
+                : "§e[Sculwave] Voice disabled on this server. Players stay in the network but get no voice here.");
             break;
         }
 
         case "sculwave:entrypoint": {
             if (TRANSPORT_KIND === "realm") {
-                sender.sendMessage("§7[Sculwave] Entry point settings are not used on Realms.");
+                sender.sendMessage("§e[Sculwave] Entry point settings are not used on Realms.");
                 break;
             }
             const [mode, prio] = event.message.trim().toLowerCase().split(/\s+/);
@@ -990,10 +1152,10 @@ system.afterEvents.scriptEventReceive.subscribe((event) => {
                 }
                 world.setDynamicProperty(ENTRY_POINT_PROPERTY, true);
                 world.setDynamicProperty(ENTRY_PRIORITY_PROPERTY, priority);
-                sender.sendMessage(`§s[Sculwave] Entry point on, priority ${priority}. Re-registering...`);
+                sender.sendMessage(`§a[Sculwave] Entry point on, priority ${priority}. Re-registering...`);
             } else {
                 world.setDynamicProperty(ENTRY_POINT_PROPERTY, false);
-                sender.sendMessage("§s[Sculwave] Entry point off. Re-registering...");
+                sender.sendMessage("§a[Sculwave] Entry point off. Re-registering...");
             }
             restartBackend(false);
             break;
@@ -1001,7 +1163,7 @@ system.afterEvents.scriptEventReceive.subscribe((event) => {
 
         case "sculwave:status": {
             sender.sendMessage(
-                `§s=== Sculwave ===\n` +
+                `§6=== Sculwave ===\n` +
                 `§7Instance: §f${instanceId || "Not Activated"}\n` +
                 `§7Backend: §f${backendId || "Not Activated"}\n` +
                 `§7Room: §f${serverRoomCode || "Not Registered"}\n` +
@@ -1084,9 +1246,9 @@ world.afterEvents.playerSpawn.subscribe((event) => {
     }
 
     if (event.initialSpawn && serverRoomCode !== "") {
-        player.sendMessage(`§s[Sculwave] Proximity Voice is active!`);
+        player.sendMessage(`§a[Sculwave] Proximity Voice is active!`);
         player.sendMessage(`§7Open Web App: §fhttps://sculwave.com`);
-        player.sendMessage(`§7Your Code is: §s§l${serverRoomCode}`);
+        player.sendMessage(`§7Your Code is: §e§l${serverRoomCode}`);
     }
 });
 
@@ -1096,6 +1258,7 @@ world.afterEvents.playerLeave.subscribe((event) => {
     playerSettings.delete(name);
     pendingInvites.delete(name);
     voiceStates.delete(name.toLowerCase());
+    pendingVerify.delete(name.toLowerCase());
 
     for (const [partyId, party] of parties.entries()) {
         if (party.owner === name) {
