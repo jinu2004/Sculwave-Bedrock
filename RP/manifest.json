@@ -6,7 +6,7 @@
     "uuid": "59c98ba8-d820-4e31-8ca6-6cc800ffb574",
     "version":[
             1,
-            0,
+            2,
             0
         ],
     "min_engine_version": [1, 20, 20]
@@ -16,7 +16,7 @@
       "description": "Sculwave Client Asset Module",
       "type": "resources",
       "uuid": "1a7cfdf8-9276-4d2d-becc-42b7ae4d0392",
-      "version": [1, 0, 0]
+      "version": [1, 2, 0]
     }
   ]
 }

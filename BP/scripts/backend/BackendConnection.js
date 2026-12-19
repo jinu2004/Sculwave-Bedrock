@@ -1,8 +1,7 @@
-import { HttpHeader, HttpRequest, HttpRequestMethod, http } from '@minecraft/server-net';
 import { system } from '@minecraft/server';
-import { SocketIOClient } from './SocketIOClient';
+import { createHttp, createSocket } from '../generated/transport';
 export class BackendConnection {
-    constructor(serverUrl, activationKey, backendId, instanceId, serverName, pluginVersion, minecraftVersion, onActivated, onRoom, onVoiceState, onVoiceReset) {
+    constructor(serverUrl, activationKey, backendId, instanceId, serverName, pluginVersion, minecraftVersion, onActivated, onRoom, onVoiceState, onVoiceReset, onVerifyRequest) {
         this.serverUrl = serverUrl;
         this.activationKey = activationKey;
         this.backendId = backendId;
@@ -14,13 +13,23 @@ export class BackendConnection {
         this.onRoom = onRoom;
         this.onVoiceState = onVoiceState;
         this.onVoiceReset = onVoiceReset;
+        this.onVerifyRequest = onVerifyRequest;
+        this.http = createHttp();
         this.reconnectScheduled = false;
         this.activationInProgress = false;
         this.heartbeatIntervalMs = 1000;
         this.shuttingDown = false;
+        this.entryPoint = false;
+        this.entryPointPriority = null;
         this.roomCode = "";
         this.authToken = "";
         this.authenticated = false;
+    }
+    /** Sends the player's !allow / !deny answer to the server. */
+    sendVerifyResponse(id, gamertag, approved) {
+        if (!this.authenticated || !this.socket?.isConnected)
+            return false;
+        return this.socket.emit("voice-verify-response", { id, gamertag, approved });
     }
     get room() {
         return this.roomCode;
@@ -37,6 +46,11 @@ export class BackendConnection {
     setActivationKey(value) {
         this.activationKey = value.trim();
     }
+    /** Entry point flag and priority (1 = preferred, 2, 3... = fallbacks) sent when activating. */
+    setEntryPoint(enabled, priority) {
+        this.entryPoint = enabled;
+        this.entryPointPriority = enabled ? priority : null;
+    }
     setIdentity(backendId, instanceId) {
         this.backendId = backendId;
         this.instanceId = instanceId;
@@ -50,11 +64,6 @@ export class BackendConnection {
         }
         this.activationInProgress = true;
         try {
-            const request = new HttpRequest(`${this.serverUrl}/api/backend/activate`);
-            request.setMethod(HttpRequestMethod.Post);
-            request.setHeaders([
-                new HttpHeader("Content-Type", "application/json"),
-            ]);
             const payload = {
                 activationKey: this.activationKey,
                 backendId: this.backendId || null,
@@ -62,12 +71,10 @@ export class BackendConnection {
                 platform: "bedrock",
                 pluginVersion: this.pluginVersion,
                 minecraftVersion: this.minecraftVersion,
-                // These must be populated with the values expected by your backend.
-                entryPoint: "bedrock",
-                entryPointPriority: 0,
+                entryPoint: this.entryPoint,
+                entryPointPriority: this.entryPoint ? (this.entryPointPriority ?? 1) : null,
             };
-            request.setBody(JSON.stringify(payload));
-            const response = await http.request(request);
+            const response = await this.http.postJson(this.serverUrl, "/api/backend/activate", payload);
             let data;
             try {
                 data = JSON.parse(response.body);
@@ -113,7 +120,7 @@ export class BackendConnection {
         if (this.socket?.isConnected)
             return;
         this.socket?.disconnect();
-        this.socket = new SocketIOClient(this.serverUrl, "/backend");
+        this.socket = createSocket(this.serverUrl, "/backend");
         this.bindSocketEvents(this.socket);
         try {
             await this.socket.connect();
@@ -192,6 +199,18 @@ export class BackendConnection {
                 bridged: s.bridged === true,
             });
         });
+        // The server asks us to confirm, in Minecraft chat, that a device really belongs to this player.
+        socket.on("voice-verify-request", (data) => {
+            const r = data;
+            if (!r || typeof r.id !== "string" || typeof r.gamertag !== "string")
+                return;
+            this.onVerifyRequest?.({
+                id: r.id,
+                gamertag: r.gamertag,
+                label: typeof r.label === "string" ? r.label : "a device",
+                ttl: typeof r.ttl === "number" ? r.ttl : 60,
+            });
+        });
         socket.on("backend-register-failed", (reason) => {
             console.warn(`[sculwave] Backend registration failed: ${String(reason)}`);
             this.authenticated = false;
@@ -201,6 +220,8 @@ export class BackendConnection {
         socket.on("backend-auth-success", () => {
             this.authenticated = true;
             console.info("[sculwave] Backend Socket.IO authenticated.");
+            // Tell the server this addon can show the in-game confirmation prompt.
+            socket.emit("voice-verify-ready", {});
         });
         socket.on("backend-auth-failed", (reason) => {
             console.warn(`[sculwave] Backend authentication failed: ${String(reason)}`);
